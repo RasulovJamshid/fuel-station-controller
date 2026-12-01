@@ -87,6 +87,11 @@ builds both applications, runs installer safety tests and a real Windows
 install/upgrade test using mock pumps, and compiles the installer with Inno
 Setup. It does not deploy to production or connect to physical dispensers.
 
+The workflow also publishes **AZS-Station-Executables-x64**, containing
+`azs-desktop.exe`, `dispenser-service.exe`, and `SHA256SUMS`. These are the same
+binaries packaged into the installer and are uploaded after the Windows lifecycle
+tests pass. Download this artifact when you need the two executables separately.
+
 ### Windows build machine
 
 Install these tools on the build machine only:

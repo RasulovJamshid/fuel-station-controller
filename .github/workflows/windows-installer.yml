@@ -69,6 +69,21 @@ jobs:
         env:
           INSTALLER_VERSION: ${{ inputs.version || '0.1.0' }}
         run: ./tools/windows/tests/WindowsIntegration.Tests.ps1 -ServiceExe target/release/dispenser-service.exe -NssmExe dist/windows-installer/dependencies/nssm.exe -InstallerExe "dist/windows-installer/AZS-Station-Setup-$env:INSTALLER_VERSION-x64.exe"
+      - name: Checksum standalone executables
+        run: |
+          $checksums = foreach ($name in @('azs-desktop.exe', 'dispenser-service.exe')) {
+            $hash = (Get-FileHash -LiteralPath "target/release/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          $checksums | Set-Content -LiteralPath target/release/SHA256SUMS -Encoding ASCII
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AZS-Station-Executables-x64
+          if-no-files-found: error
+          path: |
+            target/release/azs-desktop.exe
+            target/release/dispenser-service.exe
+            target/release/SHA256SUMS
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

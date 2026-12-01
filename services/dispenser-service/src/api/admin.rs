@@ -1,5 +1,9 @@
 //! Admin API — bearer token auth, price and station configuration.
 
+#[cfg(test)]
+#[path = "admin_pump_layout_tests.rs"]
+mod pump_layout_tests;
+
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::routing::{get, post};
@@ -13,7 +17,7 @@ use types::{
     AdminConfigEntry, AdminNozzleInput, AdminNozzleRow, AdminPositionCatalog, AdminPriceEntry,
     AdminSetConfigCmd, AdminSettingsSnapshot, AdminShiftScheduleCmd, AdminUpdateOperatorCmd,
     CreateOperatorCmd, Operator, Preset, PriceChange, ProductSnapshot, SavePositionNozzlesCmd,
-    SaveProductsCmd, UpdateAllPricesCmd, UpdatePriceCmd,
+    SaveProductsCmd, SavePumpLayoutCmd, UpdateAllPricesCmd, UpdatePriceCmd,
 };
 
 use super::routes::AppState;
@@ -50,6 +54,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/admin/shift-schedule", post(admin_shift_schedule))
         .route("/admin/catalog", get(admin_get_catalog))
+        .route("/admin/pump-layout", post(admin_save_pump_layout))
         .route("/admin/products", post(admin_save_products))
         .route(
             "/admin/positions/:fp_id/nozzles",
@@ -75,8 +80,8 @@ fn catalog_from_db(
         })
         .collect();
     let positions: Vec<AdminPositionCatalog> = cfg
-        .fueling_positions
-        .iter()
+        .positions_in_display_order()
+        .into_iter()
         .map(|fp| {
             // Prefer DB nozzles; fall back to cfg nozzles for FPs not yet in DB.
             let nozzles: Vec<AdminNozzleRow> = nozzles_map
@@ -900,6 +905,37 @@ fn nozzles_from_input(
     }
     out.sort_by_key(|n| n.index);
     Ok(out)
+}
+
+async fn admin_save_pump_layout(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(cmd): Json<SavePumpLayoutCmd>,
+) -> Result<Json<types::SiteSnapshot>, (StatusCode, String)> {
+    let who = require_admin(&st, &headers).await?;
+    let positions: Vec<_> = cmd
+        .positions
+        .into_iter()
+        .map(|p| (p.fp_id, p.label))
+        .collect();
+    let mut snapshot = st.cfg.read().await.clone();
+    snapshot
+        .set_pump_layout(&positions)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    // A name/order edit must not reset nozzle state, live meters or a reservation.
+    persist_site_config_with_runtime_sync(&st, snapshot, false).await?;
+    {
+        let cfg = st.cfg.read().await;
+        let mut runtimes = st.runtimes.write().await;
+        for fp in &cfg.fueling_positions {
+            if let Some(rt) = runtimes.get_mut(&fp.address_byte) {
+                rt.state.label = fp.label.clone();
+                let _ = st.events.send(types::WsEvent::Status(rt.snapshot_state()));
+            }
+        }
+    }
+    tracing::info!(%who, "admin saved pump display order and names");
+    Ok(super::routes::get_config(State(st)).await)
 }
 
 async fn admin_save_position_nozzles(

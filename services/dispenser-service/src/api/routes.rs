@@ -127,8 +127,8 @@ fn site_snapshot(
     live: &std::collections::HashMap<String, types::TankLiveLevel>,
 ) -> SiteSnapshot {
     let positions: Vec<FpSnapshot> = cfg
-        .fueling_positions
-        .iter()
+        .positions_in_display_order()
+        .into_iter()
         .map(|fp| {
             let nozzles: Vec<NozzleSnapshot> = fp
                 .nozzles

@@ -47,6 +47,9 @@ pub(in crate::engine) async fn run(
     'poll_loop: loop {
         while let Ok(cmd) = commands.try_recv() {
             if let DispatchCommand::ReloadConfig { cfg: next_cfg } = cmd {
+                if super::shared::apply_pump_layout_reload(&mut cfg, &mut disp_by_byte, &next_cfg) {
+                    continue;
+                }
                 tracing::info!("Gilbarco poll loop reloaded site config");
                 cfg = next_cfg;
                 disp_by_byte = active_positions_by_byte(&cfg);
@@ -63,6 +66,9 @@ pub(in crate::engine) async fn run(
             interval.tick().await;
             while let Ok(cmd) = commands.try_recv() {
                 if let DispatchCommand::ReloadConfig { cfg: next_cfg } = cmd {
+                    if super::shared::apply_pump_layout_reload(&mut cfg, &mut disp_by_byte, &next_cfg) {
+                        continue;
+                    }
                     tracing::info!("Gilbarco poll loop reloaded site config");
                     cfg = next_cfg;
                     disp_by_byte = active_positions_by_byte(&cfg);

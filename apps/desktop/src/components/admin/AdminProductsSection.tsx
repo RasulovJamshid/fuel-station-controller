@@ -8,6 +8,7 @@ import type {
 import { useAppStore } from "../../store";
 import { formatMoney, parseMoney } from "../../lib/money";
 import { nextAvailableNozzleIndex } from "../../lib/nozzleAssignments";
+import { applyPumpLayout } from "../../lib/pumpLayout";
 
 export interface LiftedNozzle {
   fpId: string;
@@ -185,7 +186,9 @@ export function AdminProductsSection({
     }
   };
 
-  const currentPos = catalog?.positions.find((p) => p.fp_id === selectedFp);
+  const sitePositions = useAppStore((s) => s.siteSnapshot?.positions);
+  const displayPositions = applyPumpLayout(catalog?.positions ?? [], sitePositions);
+  const currentPos = displayPositions.find((p) => p.fp_id === selectedFp);
   const currentNozzles = positionNozzles[selectedFp] ?? [];
   const defaultProductId = products.find((p) => p.id != null)?.id ?? 3;
 
@@ -348,7 +351,7 @@ export function AdminProductsSection({
         {t("admin.products.nozzlesTitle")}
       </h3>
       <div className="mb-4 flex flex-wrap gap-2">
-        {catalog?.positions.map((pos) => {
+        {displayPositions.map((pos) => {
           const hasLift = liftedNozzles.some((l) => l.fpId === pos.fp_id);
           return (
             <button
@@ -362,7 +365,7 @@ export function AdminProductsSection({
                   : "border border-border-primary/60 bg-bg-secondary/40 text-text-secondary hover:bg-bg-tertiary/40 hover:text-text-primary",
               ].join(" ")}
             >
-              {pos.fp_id}
+              {pos.label}
               {hasLift && (
                 <span className="absolute -right-1 -top-1 flex h-2.5 w-2.5">
                   <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-accent-emerald" />

@@ -12,7 +12,7 @@ import { configMessages, ConfigLabel } from '@/lib/service-config-i18n';
 import { ServiceConfigWizard, setupIssueText } from '@/components/service-config-wizard';
 import { prepareSetup, tankId as physicalTankId, validateSetup } from '@/lib/service-setup';
 import { setupMessages } from '@/lib/service-setup-i18n';
-import { ConfigRecord, configErrorMessage, copySiteSetup, downloadConfig, nextNumber, protocolNames, protocolPresets } from '@/lib/service-config';
+import { ConfigRecord, configErrorMessage, copySiteSetup, downloadConfig, nextNumber, protocolNames, protocolPresets, withTexnouzEchoDefault } from '@/lib/service-config';
 
 type Field = { key: ConfigLabel; type?: 'number' | 'checkbox' | 'password' | 'color'; options?: Record<string, string>; optional?: boolean; fallback?: any; min?: number; max?: number; step?: number };
 const number = (key: ConfigLabel, fallback?: number, min = 0, max?: number): Field => ({ key, type: 'number', fallback, min, max });
@@ -176,14 +176,15 @@ export default function SiteConfigPage() {
 
       <Section title={labels.connection}>
         <p className="text-sm text-slate-500">{labels.protocolHint}</p>
-        {fields(config.connection, [{ key: 'protocol', options: protocolNames }, { key: 'port' }, number('baud_rate', undefined, 1), choice('parity', ['none', 'odd', 'even']), number('data_bits', undefined, 5, 8), number('stop_bits', undefined, 1, 2), number('response_timeout_ms', undefined, 1)], next => {
+        {fields(config.connection, [{ key: 'protocol', options: protocolNames }, { key: 'port' }, number('baud_rate', undefined, 1), choice('parity', ['none', 'odd', 'even']), number('data_bits', undefined, 5, 8), number('stop_bits', undefined, 1, 2), number('response_timeout_ms', undefined, 1), ...(config.connection.protocol === 'texnouz_bluesky' ? [checkbox('texnouz_echo', true)] : [])], next => {
           if (next.protocol !== config.connection.protocol && protocolPresets[next.protocol]) {
             Object.assign(next, { data_bits: 8, stop_bits: 1 }, protocolPresets[next.protocol]);
             if (config.connection.port.toLowerCase() === 'mock' && next.protocol !== 'mock') next.port = '';
             if (next.protocol === 'mock') next.port = 'mock';
           }
-          section('connection', next);
+          section('connection', withTexnouzEchoDefault(next));
         })}
+        {config.connection.protocol === 'texnouz_bluesky' && <p className="text-sm text-slate-600">{labels.texnouzEchoHint}</p>}
       </Section>
 
       <Section title={labels.products}>

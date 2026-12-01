@@ -26,6 +26,7 @@ const schema = object({
         parity: Joi.string().valid('none', 'odd', 'even').required(),
         data_bits: uint(8).min(5).required(), stop_bits: Joi.number().valid(1, 2).required(),
         response_timeout_ms: uint().min(1).required(),
+        texnouz_echo: Joi.boolean(),
     }).required(),
     polling: object({ interval_ms: uint().min(1).required(), offline_threshold_polls: uint(4294967295).required(), reconnect_settle_rounds: uint(4294967295).required() }).required(),
     products: Joi.array().min(1).unique('id').items(object({

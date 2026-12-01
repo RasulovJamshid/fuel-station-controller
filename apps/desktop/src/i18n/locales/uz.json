@@ -422,6 +422,22 @@
     "title": "Stansiya Admini",
     "lockAdmin": "Qulfni yopish",
     "mustChangePinWarning": "Ushbu panelni tark etishdan oldin standart admin PIN (0000) ni oʼgartiring.",
+    "pumps": {
+      "title": "Kolonkalar",
+      "description": "Kolonkalarni stansiyangiz uchun qulay tartibda joylashtiring va ularga nom bering. Tartib ish ekranining barcha ko‘rinishlariga qo‘llanadi.",
+      "name": "Nomi",
+      "address": "Manzil {{address}}",
+      "inactive": "Faol emas",
+      "moveUp": "«{{name}}»ni yuqoriga ko‘chirish",
+      "moveDown": "«{{name}}»ni pastga ko‘chirish",
+      "save": "Tartib va nomlarni saqlash",
+      "saving": "Saqlanmoqda…",
+      "discard": "O‘zgarishlarni bekor qilish",
+      "reload": "Ro‘yxatni yangilash",
+      "loading": "Kolonkalar yuklanmoqda…",
+      "nameRequired": "Har bir kolonka nomini kiriting.",
+      "savedMsg": "Kolonkalar tartibi va nomlari saqlandi."
+    },
     "prices": {
       "title": "Narxlar",
       "description": "Ommaviy yangilash: barcha dispanserlar boʼylab mahsulot quyayotgan har bir nozzle uchun bir xil narx oʼnatadi.",

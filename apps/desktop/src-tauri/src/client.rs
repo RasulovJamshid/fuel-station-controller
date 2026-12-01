@@ -684,6 +684,30 @@ impl ServiceClient {
         }
     }
 
+    pub async fn admin_save_pump_layout(
+        &self,
+        token: String,
+        cmd: types::SavePumpLayoutCmd,
+    ) -> Result<SiteSnapshot, String> {
+        let resp = self
+            .admin_http
+            .post(self.base.join("admin/pump-layout").map_err(fmt_err)?)
+            .timeout(std::time::Duration::from_secs(ADMIN_WRITE_TIMEOUT_SECS))
+            .headers(Self::auth_headers(&token))
+            .json(&cmd)
+            .send()
+            .await
+            .map_err(fmt_err)?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            return Err(format!(
+                "HTTP {status}: {}",
+                resp.text().await.unwrap_or_default()
+            ));
+        }
+        resp.json().await.map_err(fmt_err)
+    }
+
     pub async fn admin_save_position_nozzles(
         &self,
         token: String,

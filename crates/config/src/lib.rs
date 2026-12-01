@@ -57,6 +57,10 @@ pub struct TankNozzleSource {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct UiConfig {
+    /// Pump IDs in desktop display order. Empty preserves the legacy ID order;
+    /// this never changes the order in which the serial bus is polled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pump_order: Vec<String>,
     /// `reactive` — authorize after nozzle up; `preauth` — authorize while idle.
     #[serde(default = "default_auth_mode")]
     pub default_auth_mode: String,
@@ -85,6 +89,7 @@ fn default_preauth_timeout_seconds() -> u64 {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
+            pump_order: Vec::new(),
             default_auth_mode: default_auth_mode(),
             preauth_timeout_seconds: default_preauth_timeout_seconds(),
             use_decel_window_on_stop: false,
@@ -123,6 +128,11 @@ pub struct ConnectionConfig {
     pub data_bits: u8,
     pub stop_bits: u8,
     pub response_timeout_ms: u64,
+    /// TexnoUz only: the serial adapter echoes each transmitted request.
+    /// Defaults to the historical echo-removal behavior. Set false only for a
+    /// confirmed no-echo link: bare Stop/control replies equal their requests.
+    #[serde(default = "default_true")]
+    pub texnouz_echo: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -632,6 +642,54 @@ fn validate_http_url(value: &str) -> Result<()> {
 }
 
 impl SiteConfig {
+    pub fn positions_in_display_order(&self) -> Vec<&FuelingPositionConfig> {
+        let ranks: HashMap<&str, usize> = self
+            .ui
+            .pump_order
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.as_str(), index))
+            .collect();
+        let mut positions: Vec<_> = self.fueling_positions.iter().collect();
+        positions.sort_by(|a, b| {
+            ranks
+                .get(a.id.as_str())
+                .unwrap_or(&usize::MAX)
+                .cmp(ranks.get(b.id.as_str()).unwrap_or(&usize::MAX))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        positions
+    }
+
+    /// Validate the complete admin list before changing names or display order.
+    /// IDs, addresses, nozzle assignments and serial polling order stay intact.
+    pub fn set_pump_layout(&mut self, positions: &[(String, String)]) -> Result<()> {
+        if positions.len() != self.fueling_positions.len() {
+            bail!("Pump list changed; reload it before saving");
+        }
+        let mut seen = HashSet::new();
+        for (id, label) in positions {
+            if self.position_by_id(id).is_none() {
+                bail!("Unknown pump {id}; reload the pump list");
+            }
+            if !seen.insert(id) {
+                bail!("Duplicate pump {id}");
+            }
+            if label.trim().is_empty() || label.trim().chars().count() > 80 {
+                bail!("Pump {id} name must contain 1 to 80 characters");
+            }
+        }
+        for (id, label) in positions {
+            self.fueling_positions
+                .iter_mut()
+                .find(|fp| fp.id == *id)
+                .expect("validated pump ID")
+                .label = label.trim().to_string();
+        }
+        self.ui.pump_order = positions.iter().map(|(id, _)| id.clone()).collect();
+        Ok(())
+    }
+
     /// Freeze unambiguous legacy identities before labels/products can be edited.
     pub fn normalize_tank_ids(&mut self) -> Result<()> {
         for tank in &mut self.tanks {
@@ -661,7 +719,9 @@ impl SiteConfig {
                     if slot.tank_id.is_none() {
                         let matches: Vec<_> = tanks
                             .iter()
-                            .filter(|t| slot.product_id.is_some() && t.product_id == slot.product_id)
+                            .filter(|t| {
+                                slot.product_id.is_some() && t.product_id == slot.product_id
+                            })
                             .collect();
                         if matches.len() > 1 {
                             bail!("ATG slot {} needs an explicit tank_id", slot.slot);
@@ -678,11 +738,7 @@ impl SiteConfig {
 
     pub fn tank_for_slot(&self, slot: &AtgSlot) -> Option<&TankConfig> {
         if let Some(id) = &slot.tank_id {
-            if let Some(t) = self
-                .tanks
-                .iter()
-                .find(|t| t.id() == *id)
-            {
+            if let Some(t) = self.tanks.iter().find(|t| t.id() == *id) {
                 return Some(t);
             }
         }
@@ -930,10 +986,7 @@ impl SiteConfig {
                 }
                 if !self.fueling_positions.iter().any(|fp| {
                     fp.id == source.fp_id
-                        && fp
-                            .nozzles
-                            .iter()
-                            .any(|n| n.index == source.nozzle_index)
+                        && fp.nozzles.iter().any(|n| n.index == source.nozzle_index)
                 }) {
                     bail!(
                         "Tank {} nozzle source must reference an existing nozzle",
@@ -1397,6 +1450,18 @@ mod tests {
     }
 
     #[test]
+    fn texnouz_echo_defaults_to_existing_behavior_and_can_be_disabled() {
+        let mut cfg = sample_config();
+        assert!(cfg.connection.texnouz_echo);
+        cfg.connection.protocol = Protocol::TexnoUzBlueSky;
+        cfg.connection.texnouz_echo = false;
+        let saved = serde_json::to_string(&cfg).unwrap();
+        let restored: SiteConfig = serde_json::from_str(&saved).unwrap();
+        assert!(!restored.connection.texnouz_echo);
+        restored.validate().unwrap();
+    }
+
+    #[test]
     fn loads_and_validates() {
         let cfg = sample_config();
         assert_eq!(cfg.site.id, "test");
@@ -1409,6 +1474,84 @@ mod tests {
         let cfg = sample_config();
         let addrs = cfg.active_addresses();
         assert_eq!(addrs, vec![80, 82]);
+    }
+
+    #[test]
+    fn pump_layout_survives_reload_without_changing_bus_assignments() {
+        let mut cfg = sample_config();
+        let original = serde_json::to_value(&cfg).unwrap();
+        cfg.set_pump_layout(&[
+            ("FP2".into(), "  Entrance 1  ".into()),
+            ("FP1".into(), "Exit 2".into()),
+        ])
+        .unwrap();
+        let reloaded: SiteConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        reloaded.validate().unwrap();
+        assert_eq!(reloaded.active_addresses(), vec![80, 82]);
+        let display = reloaded.positions_in_display_order();
+        assert_eq!(
+            display.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["FP2", "FP1"]
+        );
+        assert_eq!(display[0].label, "Entrance 1");
+        let mut actual = serde_json::to_value(&reloaded).unwrap();
+        for (position, before) in actual["fueling_positions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(original["fueling_positions"].as_array().unwrap())
+        {
+            position["label"] = before["label"].clone();
+        }
+        assert_eq!(actual["fueling_positions"], original["fueling_positions"]);
+    }
+
+    #[test]
+    fn invalid_pump_layout_cannot_partially_rename_or_drop_pumps() {
+        let mut cfg = sample_config();
+        let before = serde_json::to_value(&cfg).unwrap();
+        for entries in [
+            vec![("FP1".into(), "New name".into())],
+            vec![
+                ("FP1".into(), "New name".into()),
+                ("FP1".into(), "Duplicate".into()),
+            ],
+            vec![
+                ("FP1".into(), "New name".into()),
+                ("unknown".into(), "Unknown".into()),
+            ],
+            vec![
+                ("FP1".into(), "New name".into()),
+                ("FP2".into(), "  ".into()),
+            ],
+            vec![
+                ("FP1".into(), "New name".into()),
+                ("FP2".into(), "a".repeat(81)),
+            ],
+        ] {
+            assert!(cfg.set_pump_layout(&entries).is_err());
+            assert_eq!(serde_json::to_value(&cfg).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn pump_layout_handles_legacy_configs_and_new_or_removed_pumps() {
+        let mut cfg = sample_config();
+        cfg.fueling_positions.reverse();
+        assert!(cfg.ui.pump_order.is_empty());
+        assert_eq!(cfg.positions_in_display_order()[0].id, "FP1");
+        cfg.ui.pump_order = vec!["removed".into(), "FP2".into()];
+        assert_eq!(
+            cfg.positions_in_display_order()
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["FP2", "FP1"]
+        );
+        // Inactive pumps also retain their configured place and name.
+        cfg.fueling_positions[0].active = false;
+        assert_eq!(cfg.positions_in_display_order()[0].id, "FP2");
     }
 
     #[test]

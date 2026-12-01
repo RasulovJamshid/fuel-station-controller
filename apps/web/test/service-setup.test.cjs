@@ -10,8 +10,26 @@ require.extensions['.ts'] = (module, filename) => {
   module._compile(output.outputText, filename);
 };
 const { prepareSetup, validateSetup, assignNozzleTank, updatePosition, updateNozzle, mapSensor, newSetupNozzle } = require('../src/lib/service-setup.ts');
-const { protocolPresets } = require('../src/lib/service-config.ts');
+const { protocolPresets, copySiteSetup } = require('../src/lib/service-config.ts');
 const fixture = () => prepareSetup(JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../services/dispenser-service/site.mock.json'), 'utf8')));
+
+test('legacy and copied TexnoUz configs export an explicit echo setting without mutating the source', () => {
+  assert.equal(fixture().connection.texnouz_echo, undefined);
+  const source = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../services/dispenser-service/site.config.texnouz-bluesky.json'), 'utf8'));
+  assert.equal(source.connection.texnouz_echo, undefined);
+  assert.equal(prepareSetup(source).connection.texnouz_echo, true);
+  assert.equal(source.connection.texnouz_echo, undefined);
+  for (const echo of [true, false]) {
+    source.connection.texnouz_echo = echo;
+    const copy = prepareSetup(copySiteSetup(source, { site: source.site, sync: source.sync }));
+    assert.equal(JSON.parse(JSON.stringify(copy)).connection.texnouz_echo, echo);
+    assert.deepEqual(validateSetup(copy), []);
+  }
+  for (const invalid of ['false', 'true', 0, 1, null]) {
+    source.connection.texnouz_echo = invalid;
+    assert.ok(validateSetup(source).some(i => i.path === 'connection.texnouz_echo'));
+  }
+});
 
 test('named tanks work without products, including ATG, empty volumes and unrelated nozzle products', () => {
   let c = fixture();

@@ -139,6 +139,39 @@ pub(in crate::engine) fn active_positions_by_byte(
         .collect()
 }
 
+/// Refresh display metadata without restarting polling, clearing protocol state
+/// or sending setup/price commands. All other config changes use the full reload.
+pub(super) fn apply_pump_layout_reload(
+    cfg: &mut Arc<SiteConfig>,
+    positions: &mut HashMap<u8, FuelingPositionConfig>,
+    next: &Arc<SiteConfig>,
+) -> bool {
+    let mut adjusted = cfg.as_ref().clone();
+    let mut changed = adjusted.ui.pump_order != next.ui.pump_order;
+    adjusted.ui.pump_order = next.ui.pump_order.clone();
+    for fp in &mut adjusted.fueling_positions {
+        if let Some(updated) = next.position_by_id(&fp.id) {
+            changed |= fp.label != updated.label;
+            fp.label = updated.label.clone();
+        }
+    }
+    if !changed {
+        return false;
+    }
+    let (Ok(adjusted), Ok(incoming)) = (
+        serde_json::to_value(&adjusted),
+        serde_json::to_value(next.as_ref()),
+    ) else {
+        return false;
+    };
+    if adjusted != incoming {
+        return false;
+    }
+    *cfg = next.clone();
+    *positions = active_positions_by_byte(next);
+    true
+}
+
 pub(in crate::engine) async fn broadcast_status(
     byte: u8,
     runtimes: &Arc<RwLock<HashMap<u8, RuntimeFp>>>,
@@ -228,6 +261,50 @@ pub(in crate::engine) async fn commit_sale(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pump_layout_reload_only_applies_display_changes() {
+        let original: SiteConfig =
+            serde_json::from_str(include_str!("../../../site.mock.json")).unwrap();
+        let mut updated = original.clone();
+        let layout = original
+            .fueling_positions
+            .iter()
+            .rev()
+            .map(|p| (p.id.clone(), format!("Entrance {}", p.id)))
+            .collect::<Vec<_>>();
+        updated.set_pump_layout(&layout).unwrap();
+        let mut cfg = Arc::new(original.clone());
+        let mut positions = active_positions_by_byte(&cfg);
+        assert!(apply_pump_layout_reload(
+            &mut cfg,
+            &mut positions,
+            &Arc::new(updated.clone())
+        ));
+        assert_eq!(cfg.active_addresses(), original.active_addresses());
+        for fp in &updated.fueling_positions {
+            if fp.active {
+                assert_eq!(positions[&fp.address_byte].label, fp.label);
+            }
+        }
+        // A simultaneous price or timing change must still take the full reload.
+        for change_price in [true, false] {
+            let mut next = updated.clone();
+            if change_price {
+                next.fueling_positions[0].nozzles[0].price += 1;
+            } else {
+                next.polling.interval_ms += 1;
+            }
+            let mut cfg = Arc::new(original.clone());
+            let before = serde_json::to_value(cfg.as_ref()).unwrap();
+            assert!(!apply_pump_layout_reload(
+                &mut cfg,
+                &mut positions,
+                &Arc::new(next)
+            ));
+            assert_eq!(serde_json::to_value(cfg.as_ref()).unwrap(), before);
+        }
+    }
     use crate::db::shift_queries;
     use sqlx::sqlite::SqlitePoolOptions;
     use types::{Shift, ShiftStatus, TxStatus};

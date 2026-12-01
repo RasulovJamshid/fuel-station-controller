@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory = $true)][string] $PayloadDir,
     [Parameter(Mandatory = $true)][string] $InstallDir,
     [string] $ConfigPath,
+    [string] $ServiceExe,
+    [string] $DesktopExe,
     [switch] $MaintenanceConfirmed,
     [string] $ResultFile
 )
@@ -18,7 +20,7 @@ try {
     try {
         $locked = $mutex.WaitOne(0)
         if (!$locked) { throw 'Another station installer is already running.' }
-        $result = Invoke-StationInstall -PayloadDir $PayloadDir -InstallDir $InstallDir -ConfigPath $ConfigPath -MaintenanceConfirmed:$MaintenanceConfirmed
+        $result = Invoke-StationInstall -PayloadDir $PayloadDir -InstallDir $InstallDir -ConfigPath $ConfigPath -ServiceExe $ServiceExe -DesktopExe $DesktopExe -MaintenanceConfirmed:$MaintenanceConfirmed
     } finally {
         if ($locked) { $mutex.ReleaseMutex() }
         $mutex.Dispose()

@@ -42,6 +42,7 @@ Source: "{#PayloadDir}\*"; DestDir: "{tmp}\payload"; Flags: dontcopy
 [Code]
 var
   ConfigPage: TInputFileWizardPage;
+  ApplicationsPage: TInputFileWizardPage;
   MaintenancePage: TInputOptionWizardPage;
   ExistingService: Boolean;
   Installed: Boolean;
@@ -69,7 +70,15 @@ begin
     'For a new station, select its JSON configuration. Existing station configurations are preserved.');
   ConfigPage.Add('Configuration file:', 'JSON files|*.json', '.json');
   ConfigPage.Values[0] := ExpandConstant('{param:CONFIG|}');
-  MaintenancePage := CreateInputOptionPage(ConfigPage.ID, 'Ready for maintenance',
+  ApplicationsPage := CreateInputFilePage(ConfigPage.ID, 'Applications to install',
+    'Use the included applications or select newer Windows EXE files.',
+    'Leave a field empty to use that application included in this installer. ' +
+    'To install newer builds, browse to dispenser-service.exe and azs-desktop.exe.');
+  ApplicationsPage.Add('Dispenser service (optional):', 'Windows applications|*.exe', '.exe');
+  ApplicationsPage.Add('Desktop app (optional):', 'Windows applications|*.exe', '.exe');
+  ApplicationsPage.Values[0] := ExpandConstant('{param:SERVICEEXE|}');
+  ApplicationsPage.Values[1] := ExpandConstant('{param:DESKTOPEXE|}');
+  MaintenancePage := CreateInputOptionPage(ApplicationsPage.ID, 'Ready for maintenance',
     'Finish dispensing and close AZS Manager before continuing.',
     'Setup backs up the current station, updates the applications, then starts and checks the service. ' +
     'Existing products, nozzles, tank settings, PINs and transaction data are preserved.', False, False);
@@ -92,6 +101,8 @@ begin
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Index: Integer;
 begin
   Result := True;
   if (CurPageID = ConfigPage.ID) and not ShouldSkipPage(ConfigPage.ID) and
@@ -100,11 +111,38 @@ begin
     MsgBox('Select an existing station configuration JSON file.', mbError, MB_OK);
     Result := False;
   end;
+  if CurPageID = ApplicationsPage.ID then
+    for Index := 0 to 1 do
+    begin
+      ApplicationsPage.Values[Index] := Trim(ApplicationsPage.Values[Index]);
+      if (ApplicationsPage.Values[Index] <> '') and
+          (not FileExists(ApplicationsPage.Values[Index]) or
+          (CompareText(ExtractFileExt(ApplicationsPage.Values[Index]), '.exe') <> 0)) then
+      begin
+        MsgBox('Select an existing Windows EXE file, or clear the field to use the included application.', mbError, MB_OK);
+        Result := False;
+        Exit;
+      end;
+    end;
   if (CurPageID = MaintenancePage.ID) and not MaintenancePage.Values[0] then
   begin
     MsgBox('Confirm the station is ready for maintenance before installing.', mbError, MB_OK);
     Result := False;
   end;
+end;
+
+function ApplicationSource(Index: Integer): String;
+begin
+  Result := ApplicationsPage.Values[Index];
+  if Result = '' then Result := 'Included in this installer';
+end;
+
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+begin
+  Result := MemoDirInfo + NewLine + NewLine + 'Applications to install:' + NewLine +
+    Space + 'Dispenser service: ' + ApplicationSource(0) + NewLine +
+    Space + 'Desktop app: ' + ApplicationSource(1);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -125,6 +163,10 @@ begin
     ' -ResultFile ' + Quoted(ResultPath) + ' -MaintenanceConfirmed';
   if not ShouldSkipPage(ConfigPage.ID) then
     Arguments := Arguments + ' -ConfigPath ' + Quoted(ConfigPage.Values[0]);
+  if ApplicationsPage.Values[0] <> '' then
+    Arguments := Arguments + ' -ServiceExe ' + Quoted(ApplicationsPage.Values[0]);
+  if ApplicationsPage.Values[1] <> '' then
+    Arguments := Arguments + ' -DesktopExe ' + Quoted(ApplicationsPage.Values[1]);
   WizardForm.PreparingLabel.Caption := 'Validating, backing up, installing and checking the station. This may take several minutes.';
   if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
       Arguments, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then

@@ -259,8 +259,71 @@ function New-StationShortcut($Plan) {
     $shortcut.Save()
 }
 
-function Invoke-StationInstall([string] $PayloadDir, [string] $InstallDir, [string] $ConfigPath, [switch] $MaintenanceConfirmed) {
+function Assert-SelectedApplication([string] $Path) {
+    # Check the PE header before executing a selected service or installing a desktop.
+    $reader = New-Object IO.BinaryReader([IO.File]::OpenRead($Path))
+    try {
+        if ($reader.BaseStream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5A4D) {
+            throw 'Missing Windows executable header.'
+        }
+        $reader.BaseStream.Position = 0x3C
+        $offset = $reader.ReadInt32()
+        if ($offset -lt 64 -or $offset -gt ($reader.BaseStream.Length - 26)) {
+            throw 'Invalid Windows executable header.'
+        }
+        $reader.BaseStream.Position = $offset
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+            throw 'Expected an x64 Windows application.'
+        }
+        $reader.BaseStream.Position = $offset + 22
+        $characteristics = $reader.ReadUInt16()
+        if (($characteristics -band 0x2000) -ne 0 -or ($characteristics -band 2) -eq 0 -or
+            $reader.ReadUInt16() -ne 0x20B) {
+            throw 'Expected an x64 EXE, not a library.'
+        }
+    } catch {
+        throw "Invalid selected application '$Path': $_"
+    } finally { $reader.Dispose() }
+}
+
+function Invoke-StationInstall([string] $PayloadDir, [string] $InstallDir, [string] $ConfigPath,
+    [switch] $MaintenanceConfirmed, [string] $ServiceExe, [string] $DesktopExe) {
     if (!$MaintenanceConfirmed) { throw 'Confirm that dispensing has finished and the station can be stopped for maintenance.' }
+    Assert-SetupPayload $PayloadDir
+    # Snapshot all inputs before stopping the station. In particular, a selected
+    # source can be inside the install directory or on removable media. Validate
+    # and later install these same staged bytes, never re-read the source at copy time.
+    $stage = Join-Path ([IO.Path]::GetTempPath()) ('azs-setup-payload-' + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $stage
+    try {
+        Protect-StationBackup $stage
+        $manifest = Get-Content -LiteralPath (Join-Path $PayloadDir 'payload.json') -Raw | ConvertFrom-Json
+        $overrides = @{ 'dispenser-service.exe' = $ServiceExe; 'azs-desktop.exe' = $DesktopExe }
+        foreach ($entry in $manifest.files) {
+            $source = Join-Path $PayloadDir $entry.name
+            $selected = $overrides.ContainsKey($entry.name) -and ![string]::IsNullOrWhiteSpace($overrides[$entry.name])
+            if ($selected) {
+                $source = Resolve-StationPath $overrides[$entry.name] (Get-Location).Path
+                if ([IO.Path]::GetExtension($source) -ine '.exe' -or !(Test-Path -LiteralPath $source -PathType Leaf)) {
+                    throw "Select an existing Windows EXE for $($entry.name): $source"
+                }
+            }
+            $destination = Join-Path $stage $entry.name
+            Copy-Item -LiteralPath $source -Destination $destination
+            if ($selected) {
+                Assert-SelectedApplication $destination
+                $entry.sha256 = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+            }
+            $origin = 'bundled'
+            if ($selected) { $origin = $source }
+            $entry | Add-Member -NotePropertyName source -NotePropertyValue $origin -Force
+        }
+        $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'payload.json') -Encoding UTF8
+        return Invoke-StagedStationInstall $stage $InstallDir $ConfigPath
+    } finally { Remove-Item -LiteralPath $stage -Recurse -Force }
+}
+
+function Invoke-StagedStationInstall([string] $PayloadDir, [string] $InstallDir, [string] $ConfigPath) {
     Assert-SetupPayload $PayloadDir
     $existing = Read-StationService
     $plan = Get-StationPlan $InstallDir $ConfigPath $existing
@@ -324,8 +387,10 @@ function Invoke-StationInstall([string] $PayloadDir, [string] $InstallDir, [stri
         # dependencies and startup settings are deliberately kept as they are.
         $record = Join-Path $plan.InstallDir 'station-install.json'
         $touched += $record
-        @{ config_path = $plan.ConfigPath; backup = $backup.Directory; installed_at = [DateTime]::UtcNow.ToString('o') } |
-            ConvertTo-Json | Set-Content -LiteralPath $record -Encoding UTF8
+        $manifest = Get-Content -LiteralPath (Join-Path $PayloadDir 'payload.json') -Raw | ConvertFrom-Json
+        $applications = @($manifest.files | Where-Object { $_.name -in @('dispenser-service.exe', 'azs-desktop.exe') })
+        @{ config_path = $plan.ConfigPath; backup = $backup.Directory; installed_at = [DateTime]::UtcNow.ToString('o'); applications = $applications } |
+            ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $record -Encoding UTF8
         $launchAttempted = $true
         Start-StationService
         Wait-StationHealth $plan $metadata

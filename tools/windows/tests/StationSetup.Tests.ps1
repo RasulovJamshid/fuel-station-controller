@@ -26,6 +26,18 @@ function Set-TestFile([string] $Path, [string] $Value) {
     $null = New-Item -ItemType Directory -Path (Split-Path $Path -Parent) -Force
     [IO.File]::WriteAllText($Path, $Value)
 }
+function Set-TestExecutable([string] $Path, [string] $Marker, [uint16] $Machine = 0x8664, [uint16] $Characteristics = 2) {
+    $null = New-Item -ItemType Directory -Path (Split-Path $Path -Parent) -Force
+    $bytes = New-Object byte[] 256
+    [BitConverter]::GetBytes([uint16]0x5A4D).CopyTo($bytes, 0)
+    [BitConverter]::GetBytes([int]64).CopyTo($bytes, 0x3C)
+    [BitConverter]::GetBytes([uint32]0x4550).CopyTo($bytes, 64)
+    [BitConverter]::GetBytes($Machine).CopyTo($bytes, 68)
+    [BitConverter]::GetBytes($Characteristics).CopyTo($bytes, 86)
+    [BitConverter]::GetBytes([uint16]0x20B).CopyTo($bytes, 88)
+    [Text.Encoding]::UTF8.GetBytes($Marker).CopyTo($bytes, 128)
+    [IO.File]::WriteAllBytes($Path, $bytes)
+}
 function New-Fixture([switch] $Existing) {
     $script:caseDir = Join-Path $script:root ([guid]::NewGuid().ToString('N'))
     $script:install = Join-Path $script:caseDir 'station with spaces'
@@ -40,6 +52,9 @@ function New-Fixture([switch] $Existing) {
     $script:failShortcut = $false
     $script:hasWebView = $true
     $script:registered = $false
+    $script:validatedApplication = $null
+    $script:validatedHash = $null
+    $script:overwriteSourceOnStop = $null
     $script:metadata = [pscustomobject]@{
         site = 'station-123'; port = 3025; db_path = 'data/transactions.db'
         protocol = 'mock'; serial_port = 'MOCK'; serial_log_file = $null
@@ -74,7 +89,10 @@ function Read-StationService { return $script:existing }
 function Protect-StationBackup($Directory) { }
 function Assert-DesktopClosed($InstallDir) { $script:events.Add('desktop-check') }
 function Test-MachineWebView { $script:events.Add('webview-check'); return $script:hasWebView }
-function Stop-StationService { $script:events.Add('stop') }
+function Stop-StationService {
+    $script:events.Add('stop')
+    if ($script:overwriteSourceOnStop) { Set-TestFile $script:overwriteSourceOnStop 'changed-after-validation' }
+}
 function Start-StationService {
     $script:events.Add('start')
     if ($script:failHealth) { Set-TestFile $script:database 'database-after-startup-migration' }
@@ -98,6 +116,8 @@ function Get-Service { if ($script:registered) { return @{ Status = 'Stopped' } 
 function Invoke-SetupProcess($File, $Arguments, $TimeoutSeconds) {
     if ($Arguments[0] -eq 'validate-config') {
         $script:events.Add('validate')
+        $script:validatedApplication = $File
+        $script:validatedHash = (Get-FileHash -LiteralPath $File).Hash
         if ($script:failValidation) { throw 'invalid configuration' }
         return $script:metadata | ConvertTo-Json
     }
@@ -155,6 +175,84 @@ try {
         Set-TestFile (Join-Path $script:payload 'azs-desktop.exe') 'damaged'
         Assert-Throws { Invoke-StationInstall $script:payload $script:install '' -MaintenanceConfirmed } 'damaged'
         Assert-Equal $script:events.Count 0
+    }
+    Test-Case 'selected applications replace bundled files and selected service validates the config' {
+        New-Fixture -Existing
+        $service = Join-Path $script:caseDir 'new builds/service v2.exe'
+        $desktop = Join-Path $script:caseDir 'new builds/desktop v2.exe'
+        Set-TestExecutable $service 'selected-service'
+        Set-TestExecutable $desktop 'selected-desktop'
+        $serviceHash = (Get-FileHash $service).Hash
+        $desktopHash = (Get-FileHash $desktop).Hash
+        $configHash = (Get-FileHash $script:config).Hash
+        # A source changing after validation must never change what gets installed.
+        $script:overwriteSourceOnStop = $service
+        Invoke-StationInstall $script:payload $script:install '' -MaintenanceConfirmed -ServiceExe $service -DesktopExe $desktop
+        Assert-Equal $script:validatedHash $serviceHash
+        Assert-Equal ((Get-FileHash (Join-Path $script:install 'dispenser-service.exe')).Hash) $serviceHash
+        Assert-Equal ((Get-FileHash (Join-Path $script:install 'azs-desktop.exe')).Hash) $desktopHash
+        Assert-Equal ((Get-FileHash $script:config).Hash) $configHash
+        Assert-Equal ([IO.File]::ReadAllText($script:database)) 'existing-sales'
+        Assert-Equal ([IO.File]::ReadAllText("$script:database-wal")) 'uncheckpointed-sales'
+        Assert-Equal ($script:events -contains 'register') $false
+        Assert-Equal (Test-Path -LiteralPath $script:validatedApplication) $false
+        $record = Get-Content (Join-Path $script:install 'station-install.json') -Raw | ConvertFrom-Json
+        $saved = @($record.applications | Where-Object { $_.name -eq 'dispenser-service.exe' })[0]
+        Assert-Equal $saved.source $service
+        Assert-Equal $saved.sha256 $serviceHash
+    }
+    Test-Case 'selecting only the desktop keeps the bundled service' {
+        New-Fixture
+        $desktop = Join-Path $script:caseDir 'desktop.exe'
+        Set-TestExecutable $desktop 'selected-desktop'
+        Invoke-StationInstall $script:payload $script:install $script:config -MaintenanceConfirmed -DesktopExe $desktop
+        Assert-Equal ([IO.File]::ReadAllText((Join-Path $script:install 'dispenser-service.exe'))) 'new-dispenser-service.exe'
+        Assert-Equal ((Get-FileHash (Join-Path $script:install 'azs-desktop.exe')).Hash) ((Get-FileHash $desktop).Hash)
+    }
+    Test-Case 'selecting only the service keeps the bundled desktop' {
+        New-Fixture
+        $service = Join-Path $script:caseDir 'service.exe'
+        Set-TestExecutable $service 'selected-service'
+        Invoke-StationInstall $script:payload $script:install $script:config -MaintenanceConfirmed -ServiceExe $service
+        Assert-Equal ((Get-FileHash (Join-Path $script:install 'dispenser-service.exe')).Hash) ((Get-FileHash $service).Hash)
+        Assert-Equal ([IO.File]::ReadAllText((Join-Path $script:install 'azs-desktop.exe'))) 'new-azs-desktop.exe'
+    }
+    Test-Case 'invalid selected files fail before stopping or replacing the station' {
+        New-Fixture -Existing
+        $bad = Join-Path $script:caseDir 'bad.exe'
+        Assert-Throws { Invoke-StationInstall $script:payload $script:install '' -MaintenanceConfirmed -DesktopExe $bad } 'existing Windows EXE'
+        Set-TestFile $bad 'not an executable'
+        Assert-Throws { Invoke-StationInstall $script:payload $script:install '' -MaintenanceConfirmed -ServiceExe $bad } 'Invalid selected application'
+        Set-TestExecutable $bad '32-bit' -Machine 0x14C
+        Assert-Throws { Invoke-StationInstall $script:payload $script:install '' -MaintenanceConfirmed -DesktopExe $bad } 'x64 Windows application'
+        Set-TestExecutable $bad 'library' -Characteristics 0x2002
+        Assert-Throws { Invoke-StationInstall $script:payload $script:install '' -MaintenanceConfirmed -DesktopExe $bad } 'not a library'
+        Assert-Equal $script:events.Count 0
+        Assert-Equal ([IO.File]::ReadAllText((Join-Path $script:install 'dispenser-service.exe'))) 'old-service'
+    }
+    Test-Case 'incompatible selected service fails validation before stopping and staging is cleaned' {
+        New-Fixture -Existing
+        $service = Join-Path $script:caseDir 'service.exe'
+        Set-TestExecutable $service 'selected-service'
+        $script:failValidation = $true
+        Assert-Throws { Invoke-StationInstall $script:payload $script:install '' -MaintenanceConfirmed -ServiceExe $service } 'invalid configuration'
+        Assert-Equal ($script:events -contains 'stop') $false
+        Assert-Equal (Test-Path -LiteralPath $script:validatedApplication) $false
+        Assert-Equal ([IO.File]::ReadAllText((Join-Path $script:install 'dispenser-service.exe'))) 'old-service'
+    }
+    Test-Case 'selected application failure before startup restores the installed files' {
+        New-Fixture
+        $service = Join-Path $script:caseDir 'service.exe'
+        $desktop = Join-Path $script:caseDir 'desktop.exe'
+        Set-TestExecutable $service 'selected-service'
+        Set-TestExecutable $desktop 'selected-desktop'
+        Set-TestFile (Join-Path $script:install 'dispenser-service.exe') 'old-service'
+        Set-TestFile (Join-Path $script:install 'azs-desktop.exe') 'old-desktop'
+        $script:failRegistration = $true
+        Assert-Throws { Invoke-StationInstall $script:payload $script:install $script:config -MaintenanceConfirmed -ServiceExe $service -DesktopExe $desktop } 'registration failed'
+        Assert-Equal ([IO.File]::ReadAllText((Join-Path $script:install 'dispenser-service.exe'))) 'old-service'
+        Assert-Equal ([IO.File]::ReadAllText((Join-Path $script:install 'azs-desktop.exe'))) 'old-desktop'
+        Assert-Equal (Test-Path -LiteralPath $script:validatedApplication) $false
     }
     Test-Case 'upgrade refuses a different folder or replacement site config' {
         New-Fixture -Existing

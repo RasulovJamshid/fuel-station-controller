@@ -68,7 +68,7 @@ jobs:
       - name: Real Windows installer and service lifecycle test (mock pumps only)
         env:
           INSTALLER_VERSION: ${{ inputs.version || '0.1.0' }}
-        run: ./tools/windows/tests/WindowsIntegration.Tests.ps1 -ServiceExe target/release/dispenser-service.exe -NssmExe dist/windows-installer/dependencies/nssm.exe -InstallerExe "dist/windows-installer/AZS-Station-Setup-$env:INSTALLER_VERSION-x64.exe"
+        run: ./tools/windows/tests/WindowsIntegration.Tests.ps1 -ServiceExe target/release/dispenser-service.exe -DesktopExe target/release/azs-desktop.exe -NssmExe dist/windows-installer/dependencies/nssm.exe -InstallerExe "dist/windows-installer/AZS-Station-Setup-$env:INSTALLER_VERSION-x64.exe"
       - name: Checksum standalone executables
         run: |
           $checksums = foreach ($name in @('azs-desktop.exe', 'dispenser-service.exe')) {

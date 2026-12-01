@@ -17,11 +17,14 @@ installation. WebView2 is not bundled, downloaded or installed by setup.
 4. Choose the station folder, normally `C:\azs`. On a new station, select the
    downloaded configuration. On an existing NSSM installation, setup detects the
    installed folder and keeps the existing configuration automatically.
-5. Confirm the station is ready for maintenance, then install. Setup validates
+5. On **Applications to install**, optionally select a newer `dispenser-service.exe`
+   and/or `azs-desktop.exe`. Leave either field empty to use that application's
+   bundled version. The Ready page shows which files will be installed.
+6. Confirm the station is ready for maintenance, then install. Setup validates
    the configuration, backs up an existing station, installs the applications,
    registers automatic service startup for a new station, starts the service,
    and checks its local `/health` response.
-6. Open **AZS Manager** using the desktop shortcut. Its launcher reads the local
+7. Open **AZS Manager** using the desktop shortcut. Its launcher reads the local
    service port from the existing configuration, including non-default ports.
 
 The desktop uses the WebView2 runtime already installed on Windows. If it is not
@@ -37,6 +40,26 @@ new configuration during an upgrade cannot silently replace these settings.
 Use the existing administration tools to change them.
 
 ## Upgrading an existing station
+
+You can reuse the installer with newer application EXEs: select them on
+**Applications to install**. There is no need to replace files manually afterward.
+Each selected file must be a Windows x64 EXE. Select the corresponding desktop
+and service from the intended release; setup does not compare their release versions.
+The selected service must support `validate-config` and pass validation of the
+station's existing configuration before the running service is stopped. Older
+services without this command are rejected without replacing the installed apps.
+
+Setup stages the chosen files before maintenance, installs the same bytes it
+validated, and records application source paths and SHA-256 hashes in
+`station-install.json`. Backups and failure handling apply to selected files just
+as they do to bundled applications. Blank selections install the bundled version;
+they do not mean "keep the currently installed application."
+
+For unattended installation, the equivalent optional arguments are
+`/SERVICEEXE="C:\updates\dispenser-service.exe"` and
+`/DESKTOPEXE="C:\updates\azs-desktop.exe"`, together with the existing
+`/MAINTENANCE=1` confirmation. The PowerShell entry point accepts `-ServiceExe`
+and `-DesktopExe` with the same behavior.
 
 Run the new installer during a maintenance window. It recognizes `AzsService`
 installed using the previous NSSM guide, including a custom config filename or
@@ -151,7 +174,8 @@ The safety suite substitutes Windows service/process calls and uses temporary
 files. The separate `WindowsIntegration.Tests.ps1` requires an Administrator
 session on a disposable Windows machine with no `AzsService`. It installs a real
 NSSM service with mock pumps, checks custom paths and database preservation, and
-runs the compiled installer for upgrade and fresh-install scenarios. CI runs
+runs the compiled installer for upgrade and fresh-install scenarios, verifies
+selected EXE hashes, and rejects invalid selections before changing the station. CI runs
 this test before publishing the installer artifact.
 
 ## Day-to-day management

@@ -82,14 +82,39 @@ impl Response {
         }
     }
 
-    /// `true` when this is a status reply carrying `0x59` (success).
-    ///
-    /// A general acknowledgement also counts as success: several commands are
-    /// documented as returning one or the other depending on firmware state.
+    /// Whether the payload has the documented shape for the expected command.
+    /// Framing and CRC alone cannot distinguish a request echo from a reply.
+    pub fn is_reply_to(&self, expected_cmd: u8) -> bool {
+        if self.cmd() != expected_cmd {
+            return false;
+        }
+        match reply_kind(expected_cmd) {
+            Some(ReplyKind::Status) => self.status_byte().is_some(),
+            // Preserve support for firmware that sends a status ACK instead of
+            // a general ACK. A refusal must reach the caller, too.
+            Some(ReplyKind::General) => self.data().is_empty() || self.status_byte().is_some(),
+            Some(ReplyKind::Data(len)) => self.data().len() == len,
+            None => false,
+        }
+    }
+
+    fn status_byte(&self) -> Option<u8> {
+        match self.data() {
+            [state @ (STATE_OK | STATE_ERR)] => Some(*state),
+            _ => None,
+        }
+    }
+
+    /// Successful acknowledgement for this command. Start, price writes and
+    /// hose selection require an explicit `0x59`; a bare echo is not success.
+    /// General ACKs still require echo removal by the transport.
     pub fn status_ok(&self) -> bool {
-        match self {
-            Response::General { .. } => true,
-            Response::Data { data, .. } => data.as_slice() == [STATE_OK],
+        match reply_kind(self.cmd()) {
+            Some(ReplyKind::Status) => self.status_byte() == Some(STATE_OK),
+            Some(ReplyKind::General) => {
+                self.data().is_empty() || self.status_byte() == Some(STATE_OK)
+            }
+            _ => false,
         }
     }
 
@@ -97,6 +122,29 @@ impl Response {
     pub fn status_err(&self) -> bool {
         matches!(self, Response::Data { data, .. } if data.as_slice() == [STATE_ERR])
     }
+}
+
+enum ReplyKind {
+    General,
+    Status,
+    Data(usize),
+}
+
+fn reply_kind(cmd: u8) -> Option<ReplyKind> {
+    use crate::commands::*;
+    Some(match cmd {
+        START | WRITE_PRICE | SELECT_HOSE | CLEAR_ERROR | WRITE_VALVE => ReplyKind::Status,
+        STOP | TAKE_CONTROL | RELEASE_CONTROL | PAUSE | RESUME | CLEAR_SHIFT
+        | CLEAR_KEYPAD_PRESET | DOSE_BY_AMOUNT | DOSE_BY_VOLUME => ReplyKind::General,
+        READ_STATUS | READ_ERROR => ReplyKind::Data(1),
+        READ_FILL => ReplyKind::Data(8),
+        READ_PRICE => ReplyKind::Data(3),
+        READ_TOTAL | READ_SHIFT => ReplyKind::Data(12),
+        READ_PRESET => ReplyKind::Data(5),
+        READ_CARD_ID | READ_DEVICE_ID => ReplyKind::Data(4),
+        READ_VALVE => ReplyKind::Data(2),
+        _ => return None,
+    })
 }
 
 /// Validate and decode one reply frame addressed to `addr`.
@@ -259,6 +307,83 @@ mod tests {
         err.push(crc(&err));
         let r = decode_response(0x01, &err).unwrap();
         assert!(r.status_err() && !r.status_ok());
+    }
+
+    #[test]
+    fn status_commands_require_an_explicit_status_byte() {
+        use crate::commands::*;
+        for cmd in [START, WRITE_PRICE, SELECT_HOSE, CLEAR_ERROR, WRITE_VALVE] {
+            let bare = Response::General { cmd };
+            assert!(!bare.is_reply_to(cmd));
+            assert!(!bare.status_ok());
+            for (state, success) in [(STATE_OK, true), (STATE_ERR, false), (0, false)] {
+                let response = Response::Data {
+                    cmd,
+                    data: vec![state],
+                };
+                assert_eq!(response.is_reply_to(cmd), state != 0);
+                assert_eq!(response.status_ok(), success);
+            }
+        }
+        let price_echo = decode_response(1, &write_price(1, 11300).unwrap()).unwrap();
+        assert!(!price_echo.is_reply_to(WRITE_PRICE));
+        assert!(!price_echo.status_ok());
+    }
+
+    #[test]
+    fn general_acknowledgements_and_firmware_status_variants_remain_valid() {
+        use crate::commands::*;
+        for cmd in [
+            STOP,
+            TAKE_CONTROL,
+            RELEASE_CONTROL,
+            PAUSE,
+            RESUME,
+            CLEAR_SHIFT,
+            CLEAR_KEYPAD_PRESET,
+            DOSE_BY_AMOUNT,
+            DOSE_BY_VOLUME,
+        ] {
+            let bare = Response::General { cmd };
+            assert!(bare.is_reply_to(cmd));
+            assert!(bare.status_ok());
+            for state in [STATE_OK, STATE_ERR] {
+                let response = Response::Data {
+                    cmd,
+                    data: vec![state],
+                };
+                assert!(response.is_reply_to(cmd));
+                assert_eq!(response.status_ok(), state == STATE_OK);
+            }
+        }
+    }
+
+    #[test]
+    fn reads_require_their_own_command_and_exact_payload_width() {
+        use crate::commands::*;
+        for (cmd, len) in [
+            (READ_STATUS, 1),
+            (READ_FILL, 8),
+            (READ_PRICE, 3),
+            (READ_TOTAL, 12),
+            (READ_SHIFT, 12),
+            (READ_PRESET, 5),
+            (READ_CARD_ID, 4),
+            (READ_ERROR, 1),
+            (READ_DEVICE_ID, 4),
+            (READ_VALVE, 2),
+        ] {
+            assert!(!Response::General { cmd }.is_reply_to(cmd));
+            for size in [len - 1, len, len + 1] {
+                let response = Response::Data {
+                    cmd,
+                    data: vec![0x59; size],
+                };
+                assert_eq!(response.is_reply_to(cmd), size == len);
+                assert!(!response.is_reply_to(START));
+                assert!(!response.status_ok());
+            }
+        }
     }
 
     // ── Rejection rules (разд. 9) ────────────────────────────────────────────

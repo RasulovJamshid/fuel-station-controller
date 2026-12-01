@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use serialport::{ClearBuffer, DataBits, StopBits};
-use site_config::{ConnectionConfig, SiteConfig};
+use site_config::{ConnectionConfig, Protocol, SiteConfig};
 use std::io::{BufWriter, Write};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -151,6 +151,12 @@ impl ReconnectingSerial {
             serial_log("TX", out);
             port.write_all(out)?;
             port.flush()?;
+            if self.connection.protocol == Protocol::TexnoUzBlueSky {
+                let rx = read_texnouz_response(port, out, &self.connection)?;
+                serial_log("RX", &rx);
+                trace!(rx = %hex_bytes(&rx), "serial RX");
+                return Ok(rx);
+            }
             let mut rx = read_response_until_silent(port, initial_ms)?;
             // RS-485 dispensers echo the TX bytes back on the bus immediately,
             // then send the actual response frame some time later (~130 ms on
@@ -198,6 +204,125 @@ impl ReconnectingSerial {
             Ok(())
         })
     }
+}
+
+/// BlueSky shares request and reply framing. Keep reading through echo/noise
+/// until a matching reply arrives or the configured response deadline expires.
+/// An echo must not shorten that deadline to the ordinary 30 ms silence gap.
+fn read_texnouz_response(
+    port: &mut dyn serialport::SerialPort,
+    out: &[u8],
+    cfg: &ConnectionConfig,
+) -> Result<Vec<u8>> {
+    let timeout = Duration::from_millis(cfg.response_timeout_ms);
+    let silence = Duration::from_millis(INTER_BYTE_SILENCE_MS);
+    let started = Instant::now();
+    let mut wait_until = timeout;
+    // The old path allowed an initial wait plus a fresh wait after the echo.
+    // Bound noise while retaining that latency budget and frame-tail allowance.
+    let max_wait = timeout
+        .saturating_mul(2)
+        .saturating_add(silence.saturating_mul(2));
+    let mut echo_seen = false;
+    let mut raw = Vec::new();
+    let mut tmp = [0; 512];
+    let result = (|| {
+        while let Some(remaining) = wait_until.checked_sub(started.elapsed()) {
+            if remaining.is_zero() {
+                break;
+            }
+            port.set_timeout(remaining)?;
+            match port.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    // Log before filtering, including echoed bytes and noise.
+                    serial_log("RX_RAW", &tmp[..n]);
+                    trace!(rx = %hex_bytes(&tmp[..n]), "BlueSky serial RX_RAW");
+                    raw.extend_from_slice(&tmp[..n]);
+                    let now = started.elapsed();
+                    // A frame that begins near the first-byte deadline still
+                    // gets the usual inter-byte allowance to finish.
+                    wait_until = wait_until.max(now.saturating_add(silence)).min(max_wait);
+                    if cfg.texnouz_echo
+                        && !echo_seen
+                        && !out.is_empty()
+                        && raw.windows(out.len()).any(|window| window == out)
+                    {
+                        // This match only extends timing; frame validation and
+                        // echo removal remain the responsibility of the scanner.
+                        echo_seen = true;
+                        wait_until = now
+                            .saturating_add(silence)
+                            .saturating_add(timeout)
+                            .min(max_wait);
+                    }
+                    if let Some(reply) = texnouz_reply(out, &raw, cfg.texnouz_echo) {
+                        // Preserve the existing turnaround gap before the next
+                        // request, even when a complete frame arrived at once.
+                        port.set_timeout(silence)?;
+                        let tail = read_response_until_silent(port, cfg.response_timeout_ms)?;
+                        if !tail.is_empty() {
+                            serial_log("RX_RAW", &tail);
+                            trace!(rx = %hex_bytes(&tail), "BlueSky serial RX_RAW");
+                        }
+                        return Ok(reply);
+                    }
+                    // Bound memory even if a faulty bus never goes silent.
+                    if raw.len() >= 4096 {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    continue
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(Vec::new())
+    })();
+    let _ = port.set_timeout(timeout);
+    result
+}
+
+/// Scan whole frames, so leading noise cannot hide an echo. Skip one exact
+/// request in echo mode; a second identical frame may be the genuine Stop ACK.
+/// In no-echo mode that first identical ACK belongs to the dispenser.
+fn texnouz_reply(out: &[u8], raw: &[u8], strip_echo: bool) -> Option<Vec<u8>> {
+    let addr = *out.get(1)?;
+    let request = texnouz_bluesky::decode_response(addr, out)?;
+    let mut echo_pending = strip_echo;
+    let mut cursor = 0;
+    while cursor + texnouz_bluesky::MIN_FRAME_LEN <= raw.len() {
+        if raw[cursor] != texnouz_bluesky::PRECODE {
+            cursor += 1;
+            continue;
+        }
+        let total = (raw[cursor + 2] & 0x0F) as usize + 3;
+        let Some(frame) = raw.get(cursor..cursor + total) else {
+            // A partial/noisy header must not hide a later complete reply.
+            cursor += 1;
+            continue;
+        };
+        let Some(reply) = texnouz_bluesky::decode_response(raw[cursor + 1], frame) else {
+            cursor += 1;
+            continue;
+        };
+        cursor += total;
+        if echo_pending && frame == out {
+            echo_pending = false;
+            continue;
+        }
+        if frame[1] == addr && reply.is_reply_to(request.cmd()) {
+            return Some(frame.to_vec());
+        }
+    }
+    None
 }
 
 #[allow(dead_code)]
@@ -315,3 +440,7 @@ fn port_io_dead(err: &anyhow::Error) -> bool {
         _ => false,
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "serial_tests.rs"]
+mod tests;

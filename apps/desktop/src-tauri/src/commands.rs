@@ -488,6 +488,17 @@ pub async fn admin_save_position_nozzles(
 }
 
 #[tauri::command]
+pub async fn admin_save_pump_layout(
+    client: tauri::State<'_, ServiceClient>,
+    token: String,
+    positions: Vec<types::PumpLayoutEntry>,
+) -> Result<types::SiteSnapshot, String> {
+    client
+        .admin_save_pump_layout(token, types::SavePumpLayoutCmd { positions })
+        .await
+}
+
+#[tauri::command]
 pub async fn admin_change_pin(
     client: tauri::State<'_, ServiceClient>,
     token: Option<String>,

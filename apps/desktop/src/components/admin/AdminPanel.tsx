@@ -16,6 +16,7 @@ import { statusTag } from "../../types/api";
 import { useAppStore } from "../../store";
 import { formatMoney, formatMoneyInput, parseMoney } from "../../lib/money";
 import { AdminProductsSection } from "./AdminProductsSection";
+import { AdminPumpsSection } from "./AdminPumpsSection";
 
 function ToggleSwitch({
   checked,
@@ -500,6 +501,7 @@ export function AdminPanel({ token, mustChangePin, onLogout, onPinChanged, onSes
 
   const adminSections = [
     ["admin-prices", t("admin.prices.title")],
+    ["admin-pumps", t("admin.pumps.title")],
     ["admin-products", t("admin.products.title")],
     ["admin-operators", t("admin.operators.title")],
     ["admin-shifts", t("admin.shiftSchedule.title")],
@@ -620,6 +622,7 @@ export function AdminPanel({ token, mustChangePin, onLogout, onPinChanged, onSes
               ))}
             </ul>
           </section>
+          <AdminPumpsSection token={token} onMessage={setMsg} onError={handleProductsError} />
           <div id="admin-products" className="scroll-mt-14">
             <AdminProductsSection
               token={token}

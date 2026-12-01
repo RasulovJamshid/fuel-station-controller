@@ -82,6 +82,9 @@ pub(in crate::engine) async fn run(
     'poll_loop: loop {
         while let Ok(cmd) = commands.try_recv() {
             if let DispatchCommand::ReloadConfig { cfg: next_cfg } = cmd {
+                if super::shared::apply_pump_layout_reload(&mut cfg, &mut disp_by_byte, &next_cfg) {
+                    continue;
+                }
                 info!("TexnoUz BlueSky poll loop reloaded site config");
                 cfg = next_cfg;
                 disp_by_byte = active_positions_by_byte(&cfg);
@@ -99,6 +102,13 @@ pub(in crate::engine) async fn run(
             interval.tick().await;
             while let Ok(cmd) = commands.try_recv() {
                 if let DispatchCommand::ReloadConfig { cfg: next_cfg } = cmd {
+                    if super::shared::apply_pump_layout_reload(
+                        &mut cfg,
+                        &mut disp_by_byte,
+                        &next_cfg,
+                    ) {
+                        continue;
+                    }
                     info!("TexnoUz BlueSky poll loop reloaded site config");
                     cfg = next_cfg;
                     disp_by_byte = active_positions_by_byte(&cfg);
@@ -473,14 +483,14 @@ fn exchange_with_attempts(
             };
             cursor += used;
             if let Some(r) = texnouz_bluesky::decode_response(addr, &frame_bytes) {
-                if r.cmd() == expected_cmd {
+                if r.is_reply_to(expected_cmd) {
                     return Some(r);
                 }
                 debug!(
                     addr,
                     expected_cmd,
                     received_cmd = r.cmd(),
-                    "BlueSky: ignored stale reply for another command"
+                    "BlueSky: ignored reply with an unexpected command or payload"
                 );
             }
         }
@@ -1544,6 +1554,40 @@ mod tests {
                     wayne_product_code: 0,
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn noisy_start_echo_is_not_an_acknowledgement() {
+        let start = texnouz_bluesky::start(16);
+        let raw = [vec![0, 0xFF], start.clone()].concat();
+        let fake = Arc::new(Mutex::new(FakeSerial::new([raw.clone(), raw])));
+        assert!(!expect_ok(
+            16,
+            &start,
+            &SerialBackend::Fake(fake.clone()),
+            "start"
+        ));
+        assert_eq!(fake.lock().unwrap().written().len(), EXCHANGE_RETRIES);
+    }
+
+    #[test]
+    fn echoes_do_not_hide_price_and_start_status_replies() {
+        for request in [
+            texnouz_bluesky::start(16),
+            texnouz_bluesky::write_price(16, 11300).unwrap(),
+        ] {
+            let cmd = request[request.len() - 2];
+            for state in [0x59, 0x4E] {
+                let reply = texnouz_bluesky::build_request(16, cmd, &[state]).unwrap();
+                let raw = [vec![0, 0xFF], request.clone(), reply].concat();
+                let fake = Arc::new(Mutex::new(FakeSerial::new([raw])));
+                assert_eq!(
+                    expect_ok(16, &request, &SerialBackend::Fake(fake.clone()), "test"),
+                    state == 0x59
+                );
+                assert_eq!(fake.lock().unwrap().written().len(), 1);
+            }
         }
     }
 

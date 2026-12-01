@@ -27,6 +27,7 @@ import {
 import { useShift } from "./hooks/useShift";
 import { refreshFpStatus, waitForFpStopResult, waitForPreAuthorized } from "./simStatusRefresh";
 import { useAppStore } from "./store";
+import { applyPumpLayout } from "./lib/pumpLayout";
 import { pausedInfo } from "./types/api";
 import type { FpState, NozzleSnapshot } from "./types/api";
 
@@ -116,8 +117,8 @@ export default function App() {
   useProbeSim();
 
   const sorted = useMemo(
-    () => [...states].sort((a, b) => a.fp_id.localeCompare(b.fp_id)),
-    [states],
+    () => applyPumpLayout(states, siteSnapshot?.positions),
+    [states, siteSnapshot?.positions],
   );
   const visibleSorted = useMemo(() => sorted.filter((s) => !hiddenFps.has(s.fp_id)), [sorted, hiddenFps]);
   const hiddenSorted = useMemo(() => sorted.filter((s) => hiddenFps.has(s.fp_id)), [sorted, hiddenFps]);

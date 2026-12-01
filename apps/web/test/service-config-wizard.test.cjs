@@ -17,6 +17,7 @@ for (const extension of ['.ts', '.tsx']) require.extensions[extension] = (module
 const { ServiceConfigWizard } = require('../src/components/service-config-wizard.tsx');
 const { prepareSetup, validateSetup } = require('../src/lib/service-setup.ts');
 const { setupMessages } = require('../src/lib/service-setup-i18n.ts');
+const { configMessages } = require('../src/lib/service-config-i18n.ts');
 const fixture = () => {
   const c = prepareSetup(JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../services/dispenser-service/site.mock.json'), 'utf8')));
   c.tanks = []; c.atg = null;
@@ -31,6 +32,50 @@ function* elements(node) {
 }
 // Exercise actual React form handlers; focus/scroll scheduling belongs to browser QA.
 global.requestAnimationFrame = () => 0;
+
+test('TexnoUz echo defaults on, exports a boolean and keeps no-echo when switching protocols', () => {
+  let config = fixture();
+  const view = (step = 0) => ServiceConfigWizard({ config, step, language: 'en', onChange: next => { config = next; }, onStepChange: () => {} });
+  const input = name => [...elements(view())].find(e => e.props?.id === `setup.connection.${name}`);
+  assert.equal(input('texnouz_echo'), undefined);
+  assert.equal(config.connection.texnouz_echo, undefined);
+
+  input('protocol').props.onChange({ target: { value: 'texnouz_bluesky' } });
+  assert.equal(input('texnouz_echo').props.checked, true);
+  assert.equal(JSON.parse(JSON.stringify(config)).connection.texnouz_echo, true);
+  input('texnouz_echo').props.onChange({ target: { checked: false } });
+  assert.equal(config.connection.texnouz_echo, false);
+  assert.match(renderToStaticMarkup(view(5)), /Adapter echo: Disabled \(no echo\)/);
+
+  for (const protocol of ['shelf_v2_2', 'azt2_0', 'gilbarco', 'wayne_europump', 'wayne_dart_v1', 'wayne_dart_v2', 'mock']) {
+    input('protocol').props.onChange({ target: { value: protocol } });
+    assert.equal(input('texnouz_echo'), undefined);
+    assert.doesNotMatch(renderToStaticMarkup(view(5)), /Adapter echo/);
+    input('protocol').props.onChange({ target: { value: 'texnouz_bluesky' } });
+    assert.equal(input('texnouz_echo').props.checked, false);
+  }
+  const downloaded = JSON.parse(JSON.stringify(config));
+  config = prepareSetup(downloaded);
+  assert.equal(input('texnouz_echo').props.checked, false);
+  input('texnouz_echo').props.onChange({ target: { checked: true } });
+  assert.equal(JSON.parse(JSON.stringify(config)).connection.texnouz_echo, true);
+});
+
+test('TexnoUz echo control and review render in every supported language', () => {
+  const config = fixture();
+  config.connection.protocol = 'texnouz_bluesky';
+  for (const [language, labels] of Object.entries(configMessages)) {
+    for (const echo of [true, false]) {
+      config.connection.texnouz_echo = echo;
+      const view = step => ServiceConfigWizard({ config, step, language, onChange: () => {}, onStepChange: () => {} });
+      const control = renderToStaticMarkup(view(0));
+      assert.ok(control.includes(labels.texnouz_echo));
+      assert.ok(control.includes(labels.texnouzEchoHint));
+      const review = renderToStaticMarkup(view(5));
+      assert.ok(review.includes(echo ? labels.texnouzEchoOn : labels.texnouzEchoOff));
+    }
+  }
+});
 
 test('walks all six steps and exports an independent named tank with ATG and nozzle products', () => {
   let config = fixture(); let step = 0;

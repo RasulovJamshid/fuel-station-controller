@@ -1,7 +1,7 @@
 'use client';
 
 import { Button } from '@/components/ui/button';
-import { ConfigRecord, nextNumber, protocolNames, protocolPresets } from '@/lib/service-config';
+import { ConfigRecord, nextNumber, protocolNames, protocolPresets, withTexnouzEchoDefault } from '@/lib/service-config';
 import { configMessages } from '@/lib/service-config-i18n';
 import { setupMessages, SetupMessages } from '@/lib/service-setup-i18n';
 import { assignNozzleTank, hoseAddressKey, mapSensor, newSetupNozzle, SetupIssue, tankId, updateNozzle, updatePosition, updateTank, validateSetup } from '@/lib/service-setup';
@@ -111,11 +111,15 @@ export function ServiceConfigWizard({ config, onChange, language, step, onStepCh
           {field('connection.protocol', labels.protocol, 'text', protocolNames, value => {
             const connection = { ...config.connection, protocol: value, data_bits: 8, stop_bits: 1, ...protocolPresets[value] };
             if (value === 'mock') connection.port = 'mock'; else if (connection.port.toLowerCase() === 'mock') connection.port = '';
-            change('connection', connection);
+            change('connection', withTexnouzEchoDefault(connection));
           })}
           {field('connection.port', labels.port)}
         </div>
         <p className="text-sm text-slate-600">{protocolNames[protocol]} · {config.connection.baud_rate} baud · {config.connection.data_bits} / {config.connection.parity} / {config.connection.stop_bits}</p>
+        {protocol === 'texnouz_bluesky' && <div className={card}>
+          {field('connection.texnouz_echo', labels.texnouz_echo, 'checkbox', undefined, undefined, true)}
+          <p className="text-sm text-slate-600">{labels.texnouzEchoHint}</p>
+        </div>}
         <details open={issues.some(i => i.step === 0 && i.path !== 'connection.port') || undefined} className={card}><summary className="cursor-pointer font-medium">{text.advanced}</summary><div className={grid}>
           {field('connection.baud_rate', labels.baud_rate, 'number')}
           {field('connection.parity', labels.parity, 'text', { none: 'none', odd: 'odd', even: 'even' })}
@@ -266,7 +270,9 @@ export function ServiceConfigWizard({ config, onChange, language, step, onStepCh
           <p className="font-medium">{issues.length ? text.fixErrors : text.noErrors}</p>
           {issues.length > 0 && <ul className="mt-3 space-y-2">{issues.map((issue, i) => <li key={i}><button type="button" className="text-left text-sm underline" onClick={() => go(issue.step, issue.path)}>{issueLabel(issue)}: {setupIssueText(issue, text)}</button></li>)}</ul>}
         </div>
-        <div className={card}><h3 className="font-semibold">{labels.connection}</h3><p>{protocolNames[protocol]} · {config.connection.port} · {config.connection.baud_rate} baud</p></div>
+        <div className={card}><h3 className="font-semibold">{labels.connection}</h3><p>{protocolNames[protocol]} · {config.connection.port} · {config.connection.baud_rate} baud</p>
+          {protocol === 'texnouz_bluesky' && <p>{labels.texnouz_echo}: {(config.connection.texnouz_echo ?? true) ? labels.texnouzEchoOn : labels.texnouzEchoOff}</p>}
+        </div>
         <div className="overflow-x-auto"><table className="w-full min-w-[540px] text-left text-sm"><thead><tr>{[labels.positions, labels.index, labels.product_id, labels.price, text.tank].map(h => <th className="p-3" key={h}>{h}</th>)}</tr></thead><tbody>
           {positions.flatMap(fp => fp.nozzles.map((n: ConfigRecord) => <tr key={`${fp.id}/${n.index}`} className="border-t border-slate-200"><td className="p-3">{fp.label} ({fp.address_byte})</td><td className="p-3">{n.index}{addressKey ? ` / ${n[addressKey] || (protocol === 'texnouz_bluesky' ? fp.address_byte + n.index : fp.address_byte)}` : ''}</td><td className="p-3">{productOptions[n.product_id] ?? '—'}</td><td className="p-3">{n.price}</td><td className="p-3">{sourceTank(fp, n)?.label ?? text.noTank}</td></tr>))}
         </tbody></table></div>

@@ -1,5 +1,52 @@
 # TexnoUz BlueSky transaction completion
 
+## Serial echo handling
+
+BlueSky uses the same frame format for requests and replies. A bare Stop (`CA`)
+or take-control (`E5`) acknowledgement is byte-for-byte identical to the request;
+its bytes alone cannot identify whether it came from the adapter or dispenser.
+
+`connection.texnouz_echo` controls this distinction for TexnoUz only:
+
+- `true` (default, matching the previous adapter-echo assumption): discard one
+  exact request frame, even after noise. Stop requires a subsequent ACK.
+- `false`: use only on a confirmed no-echo connection. Preserve the first bare
+  acknowledgement. Setting this on an echoing adapter would allow a Stop echo
+  to be mistaken for an acknowledgement.
+
+The web station configuration creator exposes **Adapter echo** when TexnoUz
+BlueSky is selected, in both Guided setup → Connection and All settings →
+Protocol & connection. It defaults to enabled and exports an explicit boolean
+for TexnoUz configurations. Review & export also shows the chosen mode. Loading
+or copying an existing config preserves an explicit `false` value.
+
+Leave the setting absent at existing echoing stations. For a confirmed no-echo
+station, add `"texnouz_echo": false` inside `connection` in its site config and
+restart the service while the station is idle. Connection settings are read when
+the serial backend is created. There is no automatic echo detection: missing
+bytes are not reliable evidence that an adapter never echoes.
+
+The TexnoUz reader waits through noise, partial frames and echoed requests until
+a matching reply arrives or the response wait expires. It retains the full
+`response_timeout_ms` wait after an echo and the 30 ms quiet gap before the next
+request. Start (`C3`), price writes (`B2`) and hose selection (`A1`) require an
+explicit `0x59` success or `0x4E` refusal; a bare request cannot satisfy them.
+Read replies must have the expected
+payload width. General-ACK commands continue to accept firmware status replies.
+
+When serial logging is enabled (`service.serial_log_file` or `AZS_SERIAL_LOG`),
+`RX_RAW` records received chunks before echo filtering and `RX` records the
+accepted reply. To check a link, inspect several `D5` exchanges: the request has
+no payload, whereas a genuine status reply has one status byte. An identical
+request preceding that reply demonstrates echo. The old service log alone does
+not establish the adapter mode or the cause of a stalled final reading.
+
+Tests exercise the real serial exchange path over pseudo-terminals with delayed
+and fragmented frames, noise, echo-only traffic, both adapter modes, and other
+protocols. Physical confirmation is still needed before a station-wide rollout.
+
+## Completion checks
+
 Sending a start command (`C3`) leaves the sale in `Authorizing` until the
 dispenser reports dispensing or paused status. Ownership is retained even when
 the Start acknowledgement is lost. Zero or small startup readings

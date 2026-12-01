@@ -731,6 +731,18 @@ pub struct AdminPositionCatalog {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PumpLayoutEntry {
+    pub fp_id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavePumpLayoutCmd {
+    /// Complete list, including inactive positions, in the desired display order.
+    pub positions: Vec<PumpLayoutEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminNozzleRow {
     pub index: u8,
     pub product_id: u8,

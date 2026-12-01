@@ -18,6 +18,14 @@ export const protocolNames: Record<string, string> = {
   texnouz_bluesky: 'TexnoUz BlueSky', shelf_v2_2: 'SHELF V2.2',
 };
 
+// Materialize the service default for exported BlueSky configs without
+// overwriting an explicit no-echo choice or adding fields to other protocols.
+export function withTexnouzEchoDefault(connection: ConfigRecord): ConfigRecord {
+  return connection.protocol === 'texnouz_bluesky' && connection.texnouz_echo === undefined
+    ? { ...connection, texnouz_echo: true }
+    : connection;
+}
+
 export function copySiteSetup(source: ConfigRecord, target: ConfigRecord): ConfigRecord {
   const copy = JSON.parse(JSON.stringify(source));
   // Credentials and station identity always belong to the destination.

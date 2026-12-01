@@ -11,6 +11,25 @@ const serviceConfig = {
 };
 
 describe('StationsService', () => {
+    it.each([true, false])('preserves TexnoUz echo=%s through save and download', async echo => {
+        const station: any = { id: 'station-1', name: 'Station 1', timezone: 'Asia/Tashkent', address: null, apiKey: 'secret' };
+        const prisma: any = { station: {
+            findFirst: jest.fn().mockResolvedValue(station),
+            update: jest.fn(async ({ data }) => {
+                station.serviceConfig = data.serviceConfig;
+                return { serviceConfigVersion: 1, serviceConfigUpdatedAt: new Date() };
+            }),
+        } };
+        const service = new StationsService(prisma, {} as any, {} as any, {} as any);
+        const draft = await service.getServiceConfig('station-1', 'company-1', 'https://server.example');
+        draft.config.connection.protocol = 'texnouz_bluesky';
+        draft.config.connection.texnouz_echo = echo;
+        await service.saveServiceConfig('station-1', 'company-1', draft.config);
+        const downloaded = await service.getServiceConfig('station-1', 'company-1', 'https://server.example');
+        expect(JSON.parse(JSON.stringify(downloaded.config)).connection.texnouz_echo).toBe(echo);
+        expect(downloaded.config.connection.protocol).toBe('texnouz_bluesky');
+    });
+
     it('saves a new installation template, increments its version and strips only the sync key', async () => {
         const prisma: any = {
             station: {

@@ -79,6 +79,9 @@ pub(in crate::engine) async fn run(
     'poll_loop: loop {
         while let Ok(cmd) = commands.try_recv() {
             if let DispatchCommand::ReloadConfig { cfg: next_cfg } = cmd {
+                if super::shared::apply_pump_layout_reload(&mut cfg, &mut disp_by_byte, &next_cfg) {
+                    continue;
+                }
                 info!("AZT poll loop reloaded site config");
                 trk_types.clear();
                 cfg = next_cfg;
@@ -96,6 +99,9 @@ pub(in crate::engine) async fn run(
             interval.tick().await;
             while let Ok(cmd) = commands.try_recv() {
                 if let DispatchCommand::ReloadConfig { cfg: next_cfg } = cmd {
+                    if super::shared::apply_pump_layout_reload(&mut cfg, &mut disp_by_byte, &next_cfg) {
+                        continue;
+                    }
                     info!("AZT poll loop reloaded site config");
                     trk_types.clear();
                     cfg = next_cfg;

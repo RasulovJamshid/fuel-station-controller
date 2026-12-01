@@ -1,4 +1,4 @@
-import { ConfigRecord, nextNumber } from './service-config';
+import { ConfigRecord, nextNumber, withTexnouzEchoDefault } from './service-config';
 
 export type SetupIssue = { path: string; step: number; code: string; min?: number; max?: number };
 export const tankId = (tank: ConfigRecord): string => tank.tank_id || (tank.product_id == null ? tank.label : String(tank.product_id));
@@ -9,6 +9,7 @@ export const hoseAddressKey = (protocol: string): string | undefined => ({
 /** Freeze legacy identities before the user renames a tank or changes its product. */
 export function prepareSetup(source: ConfigRecord): ConfigRecord {
   const config = JSON.parse(JSON.stringify(source));
+  config.connection = withTexnouzEchoDefault(config.connection);
   const slots: ConfigRecord[] = (config.atg?.branches ?? []).flatMap((b: ConfigRecord) => b.slots ?? []);
   config.tanks = (config.tanks ?? []).map((tank: ConfigRecord) => {
     const matches = slots.filter(s => tank.product_id != null && s.product_id === tank.product_id);
@@ -104,6 +105,7 @@ export function validateSetup(config: ConfigRecord): SetupIssue[] {
   number(connection.data_bits, 'connection.data_bits', 0, 5, 8);
   number(connection.stop_bits, 'connection.stop_bits', 0, 1, 2);
   number(connection.response_timeout_ms, 'connection.response_timeout_ms', 0, 1, Number.MAX_SAFE_INTEGER);
+  if (connection.texnouz_echo !== undefined && typeof connection.texnouz_echo !== 'boolean') add('connection.texnouz_echo', 0, 'booleanValue');
   if (protocol === 'shelf_v2_2' && (connection.data_bits !== 8 || connection.parity !== 'none' || connection.stop_bits !== 1)) add('connection.parity', 0, 'shelfFormat');
   const products = config.products ?? [];
   if (!products.length) add('products', 4, 'productsRequired');

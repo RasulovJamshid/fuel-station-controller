@@ -57,6 +57,9 @@ pub(in crate::engine) async fn run(
     'poll_loop: loop {
         while let Ok(command) = commands.try_recv() {
             if let DispatchCommand::ReloadConfig { cfg: next } = command {
+                if super::shared::apply_pump_layout_reload(&mut cfg, &mut disp_by_byte, &next) {
+                    continue;
+                }
                 cfg = next;
                 pending_totals = wire_addresses(&cfg)
                     .into_iter()
@@ -80,6 +83,9 @@ pub(in crate::engine) async fn run(
         for address in addresses.clone() {
             while let Ok(command) = commands.try_recv() {
                 if let DispatchCommand::ReloadConfig { cfg: next } = command {
+                    if super::shared::apply_pump_layout_reload(&mut cfg, &mut disp_by_byte, &next) {
+                        continue;
+                    }
                     cfg = next;
                     pending_totals = wire_addresses(&cfg)
                         .into_iter()

@@ -18,6 +18,22 @@ function config() {
 }
 
 describe('dashboard service config validation', () => {
+    it.each([true, false, undefined])('accepts optional TexnoUz echo value %s without changing it', echo => {
+        const value = config();
+        value.connection.protocol = 'texnouz_bluesky';
+        if (echo !== undefined) value.connection.texnouz_echo = echo;
+        const original = JSON.stringify(value);
+        validateDashboardServiceConfig(value);
+        expect(JSON.stringify(value)).toBe(original);
+    });
+
+    it.each(['false', 'true', 0, 1, null])('rejects non-boolean TexnoUz echo value %s', echo => {
+        const value = config();
+        value.connection.protocol = 'texnouz_bluesky';
+        value.connection.texnouz_echo = echo;
+        expect(() => validateDashboardServiceConfig(value)).toThrow(BadRequestException);
+    });
+
     it('accepts a complete installation with tanks and ATG without changing it', () => {
         const value = config();
         value.products[0].uuid = 'existing-product-identity';
